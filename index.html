@@ -7,9 +7,11 @@
 <style>
 :root{--bg:#f7f6f3;--fg:#1d1d1b;--mut:#77756e;--line:#dedcd5;--card:#fff;--acc:#2f5d50;color-scheme:light}
 @media (prefers-color-scheme:dark){:root{--bg:#171716;--fg:#ecebe6;--mut:#9a988f;--line:#33322e;--card:#1f1f1d;--acc:#7fb5a3;color-scheme:dark}}
+.bg{position:fixed;inset:0;z-index:-2;background:#000 url(bg.gif) repeat;background-size:512px 448px;image-rendering:pixelated}
+.veil{position:fixed;inset:0;z-index:-1;background:color-mix(in srgb,var(--bg) 62%,transparent);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 *{box-sizing:border-box}
 html,body{margin:0}
-body{background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
+body{background:var(--bg);position:relative;color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif}
 main{max-width:760px;margin:0 auto;padding:32px 20px 48px}
 h1{font-size:20px;font-weight:600;margin:0 0 4px}
 p{margin:0 0 16px;color:var(--mut)}
@@ -44,10 +46,10 @@ button.small{font-size:13px;padding:4px 10px}
 </style>
 </head>
 <body>
+<div class="bg"></div>
+<div class="veil"></div>
 <main>
   <section id="home">
-    <h1>Who am I</h1>
-    <p>Everyone sees your character except you.</p>
     <div class="pick">
       <div class="avatar" id="prev">?</div>
       <div><button id="picbtn" type="button">Profile picture</button><input id="file" type="file" accept="image/*" hidden></div>
