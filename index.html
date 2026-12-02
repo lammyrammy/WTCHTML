@@ -78,6 +78,14 @@ button.small{font-size:13px;padding:4px 10px}
 <script>
 (function(){
   var $=function(s){return document.querySelector(s)};
+  /* TURN relays let players connect even on strict networks.
+     For best results, get free credentials at metered.ca (Open Relay / TURN) and add them here. */
+  var TURN=[
+    // {urls:'turn:YOURNAME.metered.live:443?transport=tcp',username:'YOUR_USERNAME',credential:'YOUR_CREDENTIAL'},
+    {urls:'turn:openrelay.metered.ca:443?transport=tcp',username:'openrelayproject',credential:'openrelayproject'},
+    {urls:'turns:openrelay.metered.ca:443?transport=tcp',username:'openrelayproject',credential:'openrelayproject'}
+  ];
+  var ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:global.stun.twilio.com:3478'}].concat(TURN)};
   var LS={get:function(k){try{return localStorage.getItem(k)}catch(e){return null}},set:function(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
   var pid=LS.get('wai_pid');if(!pid){pid=Math.random().toString(36).slice(2)+Date.now().toString(36);LS.set('wai_pid',pid)}
   var pic=LS.get('wai_pic')||'';
@@ -115,7 +123,8 @@ button.small{font-size:13px;padding:4px 10px}
   };
 
   function show(){$('#home').hidden=true;$('#lobby').hidden=false}
-  function status(t){$('#status').textContent=t||''}
+  function status(t){($('#lobby').hidden?$('#err'):$('#status')).textContent=t||''}
+  function watchOpen(){var pr=peer;setTimeout(function(){if(pr&&!pr.destroyed&&!pr.open)status('Could not reach the connection server. Check your network, turn off ad blockers, and try again.')},12000)}
   function fail(t){$('#err').textContent=t}
 
   /* ---------- entry ---------- */
@@ -146,7 +155,7 @@ button.small{font-size:13px;padding:4px 10px}
   /* ---------- admin / hub ---------- */
   function startHub(){
     isAdmin=true;
-    peer=new Peer('wai-'+S.code.toLowerCase());
+    peer=new Peer('wai-'+S.code.toLowerCase(),{config:ICE});watchOpen();
     peer.on('error',function(e){
       if(e.type==='unavailable-id'){
         if(!$('#lobby').hidden)return status('That lobby is already open in another tab.');
@@ -203,7 +212,7 @@ button.small{font-size:13px;padding:4px 10px}
   var conn=null,pcode='',pname='';
   function startPlayer(code,name){
     pcode=code;pname=name;
-    peer=new Peer();
+    peer=new Peer(undefined,{config:ICE});watchOpen();
     peer.on('open',function(){show();status('Connecting…');dial()});
     peer.on('error',function(e){
       if(e.type==='peer-unavailable'){status('Lobby not found. Retrying…');setTimeout(dial,3000)}
@@ -213,7 +222,8 @@ button.small{font-size:13px;padding:4px 10px}
   function dial(){
     if(!peer||peer.destroyed)return;
     conn=peer.connect('wai-'+pcode.toLowerCase(),{reliable:true});
-    conn.on('open',function(){status('');conn.send({t:'hello',pid:pid,name:pname,pic:pic})});
+    var cn=conn,tm=setTimeout(function(){if(!cn.open)status('Found the lobby but cannot connect. Your network may be blocking direct connections.')},15000);
+    conn.on('open',function(){clearTimeout(tm);status('');conn.send({t:'hello',pid:pid,name:pname,pic:pic})});
     conn.on('data',function(m){if(m&&m.t==='state'){view=m;renderGrid(m.players)}});
     conn.on('close',function(){status('Disconnected. Reconnecting…');setTimeout(dial,3000)});
   }
