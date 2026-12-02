@@ -55,10 +55,11 @@ button.small{font-size:13px;padding:4px 10px}
     <label for="name">Your name</label>
     <input id="name" type="text" maxlength="20" autocomplete="off">
     <label for="code">Lobby code or admin code</label>
-    <input id="code" type="text" maxlength="8" autocomplete="off">
+    <input id="code" type="text" maxlength="12" autocomplete="off">
     <div class="row">
       <button id="go" class="primary" type="button">Enter</button>
       <button id="create" type="button">Create a lobby</button>
+      <button id="resume" type="button" hidden>Resume last lobby</button>
     </div>
     <div class="err" id="err"></div>
   </section>
@@ -66,7 +67,11 @@ button.small{font-size:13px;padding:4px 10px}
   <section id="lobby" hidden>
     <div class="bar">
       <div class="codes" id="codes"></div>
-      <div class="row" style="margin:0" id="adminbar" hidden><button id="invite" type="button">Copy invite link</button><button id="round" type="button">New round</button></div>
+      <div class="row" style="margin:0" id="adminbar" hidden>
+        <button id="invite" type="button">Copy invite link</button>
+        <button id="round" type="button">New round</button>
+        <button id="end" type="button">End lobby</button>
+      </div>
     </div>
     <div id="status"></div>
     <p id="empty" hidden>Waiting for friends to join.</p>
@@ -74,28 +79,58 @@ button.small{font-size:13px;padding:4px 10px}
   </section>
 </main>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script>
 (function(){
+  /* ---- Paste your Firebase web app config here (see setup steps) ---- */
+  var FIREBASE_CONFIG={
+    apiKey: "AIzaSyBuKqRs2lsK6j5tNRh-9RcSTnKH9vK9bso",
+    authDomain: "whatsthatchar.firebaseapp.com",
+    databaseURL: "https://whatsthatchar-default-rtdb.firebaseio.com",
+    projectId: "whatsthatchar",
+    storageBucket: "whatsthatchar.firebasestorage.app",
+    messagingSenderId: "591865531010",
+    appId: "1:591865531010:web:8560e02dabed30bcb3029b",
+    measurementId: "G-5H4VY6EGHH"
+  };
+  /* ------------------------------------------------------------------- */
+
   var $=function(s){return document.querySelector(s)};
-  /* TURN relays let players connect even on strict networks.
-     For best results, get free credentials at metered.ca (Open Relay / TURN) and add them here. */
-  var TURN=[
-    // {urls:'turn:YOURNAME.metered.live:443?transport=tcp',username:'YOUR_USERNAME',credential:'YOUR_CREDENTIAL'},
-    {urls:'turn:openrelay.metered.ca:443?transport=tcp',username:'openrelayproject',credential:'openrelayproject'},
-    {urls:'turns:openrelay.metered.ca:443?transport=tcp',username:'openrelayproject',credential:'openrelayproject'}
-  ];
-  var ICE={iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:global.stun.twilio.com:3478'}].concat(TURN)};
   var LS={get:function(k){try{return localStorage.getItem(k)}catch(e){return null}},set:function(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
-  var pid=LS.get('wai_pid');if(!pid){pid=Math.random().toString(36).slice(2)+Date.now().toString(36);LS.set('wai_pid',pid)}
   var pic=LS.get('wai_pic')||'';
   $('#name').value=LS.get('wai_name')||'';
-  var peer=null,S=null,view=null,conns=new Map(),cards=new Map(),isAdmin=false;
+  var configured=FIREBASE_CONFIG.apiKey&&FIREBASE_CONFIG.apiKey.indexOf('PASTE')!==0&&FIREBASE_CONFIG.databaseURL&&FIREBASE_CONFIG.databaseURL.indexOf('PASTE')!==0;
+  var db=null,uid=null,ready=null,base='',code='',isAdmin=false;
+  var players={},got={},assigned={},chars={},refs={},cards=new Map();
+
+  if(configured&&window.firebase){
+    firebase.initializeApp(FIREBASE_CONFIG);db=firebase.database();
+    ready=new Promise(function(res,rej){
+      firebase.auth().onAuthStateChanged(function(u){if(u){uid=u.uid;res()}});
+      firebase.auth().signInAnonymously().catch(rej);
+    });
+    ready.catch(function(){});
+  }
+  function need(){
+    if(!configured)return Promise.reject('Firebase is not set up yet. Paste your config into index.html.');
+    if(!window.firebase)return Promise.reject('Could not load Firebase. Check your connection or ad blocker.');
+    return ready;
+  }
+  function msg(e){
+    if(typeof e==='string')return e;
+    var c=e&&e.code||'';
+    if(c.indexOf('auth/')===0)return 'Sign-in failed ('+c+'). Make sure Anonymous sign-in is enabled in Firebase.';
+    return 'Something went wrong'+(c?' ('+c+')':'')+'.';
+  }
 
   function okPic(u){return typeof u==='string'&&u.indexOf('data:image/jpeg;base64,')===0&&u.length<30000}
+  function okImg(u){return typeof u==='string'&&u.indexOf('data:image/jpeg;base64,')===0&&u.length<80000}
   function setPrev(){var p=$('#prev');p.textContent='';if(okPic(pic)){var i=document.createElement('img');i.src=pic;p.appendChild(i)}else p.textContent='?'}
   setPrev();
-  function okImg(u){return typeof u==='string'&&u.indexOf('data:image/jpeg;base64,')===0&&u.length<80000}
+  function rnd(n){var a='ABCDEFGHJKMNPQRSTUVWXYZ',s='';for(var i=0;i<n;i++)s+=a[Math.floor(Math.random()*a.length)];return s}
+  function norm(s){return s.toUpperCase().replace(/[^A-Z0-9]/g,'')}
   function shrink(f,max,q,cb){
     var img=new Image();
     img.onload=function(){
@@ -106,130 +141,115 @@ button.small{font-size:13px;padding:4px 10px}
     };
     img.src=URL.createObjectURL(f);
   }
-  function rnd(n){var a='ABCDEFGHJKMNPQRSTUVWXYZ',s='';for(var i=0;i<n;i++)s+=a[Math.floor(Math.random()*a.length)];return s}
-  function norm(s){return s.toUpperCase().replace(/[^A-Z0-9]/g,'')}
+  function fail(t){$('#err').textContent=t||''}
+  function status(t){$('#status').textContent=t||''}
 
   $('#picbtn').onclick=function(){$('#file').click()};
-  $('#file').onchange=function(e){
-    var f=e.target.files[0];if(!f)return;
-    var img=new Image();
-    img.onload=function(){
-      var s=96,c=document.createElement('canvas');c.width=c.height=s;
-      var m=Math.min(img.width,img.height);
-      c.getContext('2d').drawImage(img,(img.width-m)/2,(img.height-m)/2,m,m,0,0,s,s);
-      pic=c.toDataURL('image/jpeg',.75);setPrev();LS.set('wai_pic',pic);
-    };
-    img.src=URL.createObjectURL(f);
-  };
+  $('#file').onchange=function(e){var f=e.target.files[0];if(!f)return;shrink(f,96,.75,function(u){pic=u;setPrev();LS.set('wai_pic',pic)})};
 
-  function show(){$('#home').hidden=true;$('#lobby').hidden=false}
-  function status(t){($('#lobby').hidden?$('#err'):$('#status')).textContent=t||''}
-  function watchOpen(){var pr=peer;setTimeout(function(){if(pr&&!pr.destroyed&&!pr.open)status('Could not reach the connection server. Check your network, turn off ad blockers, and try again.')},12000)}
-  function fail(t){$('#err').textContent=t}
-
-  /* ---------- entry ---------- */
   var jn=new URLSearchParams(location.search).get('join');
   if(jn)$('#code').value=norm(jn);
+  var sess=null;try{sess=JSON.parse(LS.get('wai_sess')||'null')}catch(e){}
+  if(sess)$('#resume').hidden=false;
+
+  /* ---------- entry ---------- */
+  $('#create').onclick=async function(){
+    fail('');
+    try{
+      await need();
+      for(var i=0;i<6;i++){
+        var c=rnd(4),sec=rnd(6);
+        try{
+          await db.ref('secrets/'+c).set(sec);
+          await db.ref('lobbies/'+c+'/admins/'+uid).set(sec);
+          await db.ref('lobbies/'+c+'/meta').set({created:Date.now()});
+          return start(c,true,sec);
+        }catch(e){if(i===5)throw 'Could not create a lobby. Check that the Firebase rules are published and Anonymous sign-in is on.'}
+      }
+    }catch(e){fail(msg(e))}
+  };
+  $('#go').onclick=async function(){
+    fail('');
+    try{
+      await need();
+      var c=norm($('#code').value);
+      if(!c)return fail('Enter a code.');
+      if(c.length>4)return await enterAdmin(c.slice(0,4),c.slice(4));
+      var name=$('#name').value.trim();
+      if(!name)return fail('Enter your name.');
+      await joinLobby(c,name);
+    }catch(e){fail(msg(e))}
+  };
+  $('#resume').onclick=async function(){
+    fail('');
+    try{
+      await need();
+      if(sess.role==='admin')await enterAdmin(sess.code,sess.sec);
+      else await joinLobby(sess.code,$('#name').value.trim()||sess.name||'Player');
+    }catch(e){fail(msg(e))}
+  };
+  async function enterAdmin(c,sec){
+    try{await db.ref('lobbies/'+c+'/admins/'+uid).set(sec)}catch(e){throw 'Wrong admin code, or that lobby no longer exists.'}
+    var m=await db.ref('lobbies/'+c+'/meta').once('value');
+    if(!m.exists())throw 'That lobby no longer exists.';
+    start(c,true,sec);
+  }
+  async function joinLobby(c,name){
+    var m=await db.ref('lobbies/'+c+'/meta').once('value');
+    if(!m.exists())throw 'Lobby not found. Check the code.';
+    LS.set('wai_name',name);
+    var u={name:name,online:true};u.pic=okPic(pic)?pic:null;
+    await db.ref('lobbies/'+c+'/players/'+uid).update(u);
+    start(c,false,null,name);
+  }
+
+  function start(c,admin,sec,name){
+    code=c;isAdmin=admin;base='lobbies/'+c;
+    LS.set('wai_sess',JSON.stringify({role:admin?'admin':'player',code:c,sec:sec,name:name}));
+    $('#home').hidden=true;$('#lobby').hidden=false;
+    var box=$('#codes');box.textContent='';
+    var items=[['Lobby code',c]];if(admin)items.push(['Admin code (keep private)',c+' '+sec]);
+    items.forEach(function(x){var d=document.createElement('div');d.textContent=x[0];var s=document.createElement('span');s.className='code';s.textContent=x[1];d.appendChild(s);box.appendChild(d)});
+    $('#adminbar').hidden=!admin;
+    db.ref(base+'/players').on('value',function(s){players=s.val()||{};syncChars();render()});
+    db.ref(base+'/got').on('value',function(s){got=s.val()||{};syncChars();render()});
+    db.ref(base+'/assigned').on('value',function(s){assigned=s.val()||{};render()});
+    if(admin)db.ref(base+'/chars').on('value',function(s){chars=s.val()||{};render()});
+    else db.ref('.info/connected').on('value',function(s){
+      if(!s.val())return;
+      var r=db.ref(base+'/players/'+uid+'/online');r.onDisconnect().set(false);r.set(true);
+    });
+  }
+
+  /* players read each character one by one; their own is only readable once marked correct */
+  function syncChars(){
+    if(isAdmin)return;
+    Object.keys(players).forEach(function(id){
+      var want=id!==uid||got[uid]===true;
+      if(want&&!refs[id]){
+        var r=db.ref(base+'/chars/'+id);
+        r.on('value',function(s){chars[id]=s.val();render()},function(){});
+        refs[id]=r;
+      }else if(!want&&refs[id]){refs[id].off();delete refs[id];delete chars[id]}
+    });
+    Object.keys(refs).forEach(function(id){if(!players[id]){refs[id].off();delete refs[id];delete chars[id]}});
+  }
+
+  /* ---------- admin actions ---------- */
+  function pathsFor(id,u){var o={};o['chars/'+id]=u;o['assigned/'+id]=u?true:null;o['got/'+id]=null;return o}
+  $('#round').onclick=function(){if(confirm('Start a new round? This clears all characters.'))db.ref(base).update({chars:null,assigned:null,got:null})};
+  $('#end').onclick=async function(){
+    if(!confirm('End this lobby for everyone?'))return;
+    try{await db.ref('secrets/'+code).remove();await db.ref(base).remove()}catch(e){}
+    LS.set('wai_sess','null');location.href=location.pathname;
+  };
   $('#invite').onclick=function(){
-    var b=$('#invite'),u=location.origin+location.pathname+'?join='+S.code;
+    var b=$('#invite'),u=location.origin+location.pathname+'?join='+code;
     (navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(function(){b.textContent='Copied'}).catch(function(){b.textContent=u}).then(function(){setTimeout(function(){b.textContent='Copy invite link'},2500)});
   };
-  $('#create').onclick=function(){
-    if(!window.Peer)return fail('Could not load the connection library.');
-    S={code:rnd(4),admin:rnd(6),round:0,players:{}};
-    startHub();
-  };
-  $('#go').onclick=function(){
-    fail('');
-    if(!window.Peer)return fail('Could not load the connection library.');
-    var c=norm($('#code').value);
-    if(!c)return fail('Enter a code.');
-    var saved=null;try{saved=JSON.parse(LS.get('wai_lobby')||'null')}catch(e){}
-    if(saved&&saved.admin===c){S=saved;Object.keys(S.players).forEach(function(k){S.players[k].online=false});startHub();return}
-    var name=$('#name').value.trim();
-    if(!name)return fail('Enter your name.');
-    LS.set('wai_name',name);
-    startPlayer(c,name);
-  };
 
-  /* ---------- admin / hub ---------- */
-  function startHub(){
-    isAdmin=true;
-    peer=new Peer('wai-'+S.code.toLowerCase(),{config:ICE});watchOpen();
-    peer.on('error',function(e){
-      if(e.type==='unavailable-id'){
-        if(!$('#lobby').hidden)return status('That lobby is already open in another tab.');
-        S.code=rnd(4);peer.destroy();startHub();
-      }else status('Connection problem: '+e.type);
-    });
-    peer.on('open',function(){
-      show();$('#adminbar').hidden=false;
-      var c=$('#codes');c.textContent='';
-      [['Lobby code (share)',S.code],['Admin code (keep)',S.admin]].forEach(function(x){
-        var d=document.createElement('div');d.textContent=x[0];
-        var s=document.createElement('span');s.className='code';s.textContent=x[1];d.appendChild(s);c.appendChild(d);
-      });
-      status('Keep this tab open while playing.');
-      sync();
-    });
-    peer.on('connection',function(c){
-      var id=null;
-      c.on('data',function(m){
-        if(!m||typeof m!=='object')return;
-        if(m.t==='hello'){
-          id=String(m.pid).slice(0,40);
-          var p=S.players[id]||(S.players[id]={char:'',got:false});
-          p.name=String(m.name||'?').slice(0,20);p.pic=okPic(m.pic)?m.pic:'';p.online=true;
-          conns.set(id,c);
-        }else if(m.t==='got'&&id&&S.players[id]&&S.players[id].char){S.players[id].got=true}
-        sync();
-      });
-      c.on('close',function(){
-        if(id&&conns.get(id)===c){conns.delete(id);if(S.players[id])S.players[id].online=false;sync()}
-      });
-    });
-  }
-
-  function sync(){
-    LS.set('wai_lobby',JSON.stringify(S));
-    renderGrid(Object.keys(S.players).map(function(id){var p=S.players[id];return {id:id,name:p.name,pic:p.pic,online:p.online,got:p.got,char:p.char}}));
-    conns.forEach(function(c,id){
-      var list=Object.keys(S.players).map(function(k){
-        var p=S.players[k],self=k===id&&!p.got;
-        return {id:k,name:p.name,pic:p.pic,online:p.online,got:p.got,char:self?null:p.char,has:!!p.char};
-      });
-      try{c.send({t:'state',me:id,players:list})}catch(e){}
-    });
-  }
-
-  $('#round').onclick=function(){
-    S.round++;
-    Object.keys(S.players).forEach(function(k){S.players[k].char='';S.players[k].got=false});
-        sync();
-  };
-
-  /* ---------- player ---------- */
-  var conn=null,pcode='',pname='';
-  function startPlayer(code,name){
-    pcode=code;pname=name;
-    peer=new Peer(undefined,{config:ICE});watchOpen();
-    peer.on('open',function(){show();status('Connecting…');dial()});
-    peer.on('error',function(e){
-      if(e.type==='peer-unavailable'){status('Lobby not found. Retrying…');setTimeout(dial,3000)}
-      else status('Connection problem: '+e.type);
-    });
-  }
-  function dial(){
-    if(!peer||peer.destroyed)return;
-    conn=peer.connect('wai-'+pcode.toLowerCase(),{reliable:true});
-    var cn=conn,tm=setTimeout(function(){if(!cn.open)status('Found the lobby but cannot connect. Your network may be blocking direct connections.')},15000);
-    conn.on('open',function(){clearTimeout(tm);status('');conn.send({t:'hello',pid:pid,name:pname,pic:pic})});
-    conn.on('data',function(m){if(m&&m.t==='state'){view=m;renderGrid(m.players)}});
-    conn.on('close',function(){status('Disconnected. Reconnecting…');setTimeout(dial,3000)});
-  }
-
-  /* ---------- shared rendering ---------- */
-  function mk(p){
+  /* ---------- rendering ---------- */
+  function mk(id){
     var el=document.createElement('div');el.className='card';
     var av=document.createElement('div');av.className='avatar';
     var nm=document.createElement('div');nm.className='name';
@@ -237,51 +257,56 @@ button.small{font-size:13px;padding:4px 10px}
     var ch=document.createElement('div');ch.className='charimg';
     var bd=document.createElement('div');bd.className='badge';bd.textContent='Got it';
     var btn=document.createElement('button');btn.className='primary';btn.type='button';btn.textContent='I got it';
-    btn.onclick=function(){if(conn&&conn.open)conn.send({t:'got'})};
-    var c={el:el,av:av,nm:nm,tg:tg,ch:ch,bd:bd,btn:btn,pic:null};
+    btn.onclick=function(){db.ref(base+'/got/'+uid).set(true)};
     el.append(av,nm,tg,ch,bd,btn);
     if(isAdmin){
       var inp=document.createElement('input');inp.type='file';inp.accept='image/*';inp.hidden=true;
-      inp.onchange=function(){var f=inp.files[0];inp.value='';if(!f)return;shrink(f,220,.72,function(u){var q=S.players[p.id];if(!q)return;q.char=u;q.got=false;sync()})};
-      var up=document.createElement('button');up.className='small';up.type='button';up.textContent='Set character';up.onclick=function(){inp.click()};
-      var cl=document.createElement('button');cl.className='small';cl.type='button';cl.textContent='Clear';cl.onclick=function(){var q=S.players[p.id];if(q){q.char='';q.got=false;sync()}};
+      inp.onchange=function(){var f=inp.files[0];inp.value='';if(f)shrink(f,220,.72,function(u){db.ref(base).update(pathsFor(id,u))})};
       var row=document.createElement('div');row.className='btns';
-      var ok=document.createElement('button');ok.className='small';ok.type='button';ok.textContent='Correct';
-      ok.onclick=function(){var q=S.players[p.id];if(q&&q.char){q.got=true;sync()}};
-      var rm=document.createElement('button');rm.className='small';rm.type='button';rm.textContent='Remove';
-      rm.onclick=function(){delete S.players[p.id];var cn=conns.get(p.id);if(cn)cn.close();conns.delete(p.id);sync()};
-      row.append(up,cl,ok,rm);el.append(inp,row);
+      function b(t,fn){var x=document.createElement('button');x.className='small';x.type='button';x.textContent=t;x.onclick=fn;return x}
+      row.append(
+        b('Set character',function(){inp.click()}),
+        b('Clear',function(){db.ref(base).update(pathsFor(id,null))}),
+        b('Correct',function(){if(assigned[id])db.ref(base+'/got/'+id).set(true)}),
+        b('Remove',function(){var o=pathsFor(id,null);o['players/'+id]=null;db.ref(base).update(o)})
+      );
+      el.append(inp,row);
     }
-    return c;
+    return {el:el,av:av,nm:nm,tg:tg,ch:ch,bd:bd,btn:btn,pic:null,ck:null};
   }
-  function renderGrid(list){
+  function render(){
+    var ids=Object.keys(players).filter(function(k){return players[k]&&players[k].name});
     var seen=new Set();
-    list.forEach(function(p){
-      seen.add(p.id);
-      var c=cards.get(p.id);
-      if(!c){c=mk(p);cards.set(p.id,c);$('#grid').appendChild(c.el)}
-      var mine=!isAdmin&&view&&p.id===view.me;
-      c.nm.textContent=p.name||'?';
-      c.tg.textContent=mine?'you':(p.online?'':'offline');c.tg.hidden=!c.tg.textContent;
-      var hid=mine&&!p.got,key=hid?'h'+(p.has?1:0):(p.char||'');
+    ids.forEach(function(id){
+      var p=players[id];seen.add(id);
+      var c=cards.get(id);
+      if(!c){c=mk(id);cards.set(id,c);$('#grid').appendChild(c.el)}
+      var mine=!isAdmin&&id===uid,g=got[id]===true,has=assigned[id]===true;
+      c.nm.textContent=p.name;
+      c.tg.textContent=mine?'you':(p.online===false?'offline':'');c.tg.hidden=!c.tg.textContent;
+      var hid=mine&&!g,img=hid?null:chars[id];
+      var key=hid?'h'+(has?1:0):(has?(img||'wait'):'none');
       if(c.ck!==key){
         c.ck=key;c.ch.textContent='';
-        if(hid)c.ch.textContent=p.has?'Hidden from you':'Waiting for host';
-        else if(okImg(p.char)){var im=document.createElement('img');im.src=p.char;c.ch.appendChild(im)}
-        else c.ch.textContent='Not assigned';
+        if(hid)c.ch.textContent=has?'Hidden from you':'Waiting for host';
+        else if(!has)c.ch.textContent='Not assigned';
+        else if(okImg(img)){var im=document.createElement('img');im.src=img;c.ch.appendChild(im)}
+        else c.ch.textContent='Loading…';
       }
-      c.el.classList.toggle('got',!!p.got);
-      c.el.classList.toggle('off',!p.online&&!isAdmin?false:!p.online);
-      c.bd.hidden=!p.got;
-      c.btn.hidden=!(mine&&p.has&&!p.got);
-      if(p.pic!==c.pic){
-        c.pic=p.pic;c.av.textContent='';
-        if(okPic(p.pic)){var i=document.createElement('img');i.src=p.pic;c.av.appendChild(i)}
-        else c.av.textContent=String(p.name||'?').charAt(0).toUpperCase();
+      c.el.classList.toggle('got',g);
+      c.el.classList.toggle('off',p.online===false);
+      c.bd.hidden=!g;
+      c.btn.hidden=!(mine&&has&&!g);
+      var u=p.pic||'';
+      if(u!==c.pic){
+        c.pic=u;c.av.textContent='';
+        if(okPic(u)){var i=document.createElement('img');i.src=u;c.av.appendChild(i)}
+        else c.av.textContent=String(p.name).charAt(0).toUpperCase();
       }
     });
     cards.forEach(function(c,k){if(!seen.has(k)){c.el.remove();cards.delete(k)}});
-    $('#empty').hidden=list.length>0;
+    $('#empty').hidden=ids.length>0;
+    status(!isAdmin&&!players[uid]?'You are not in this lobby (you may have been removed).':'');
   }
 })();
 </script>
