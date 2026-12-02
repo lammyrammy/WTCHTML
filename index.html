@@ -33,11 +33,10 @@ button.small{font-size:13px;padding:4px 10px}
 .card.got{border-color:var(--acc)}
 .card.off{opacity:.55}
 .name{font-weight:600;word-break:break-word}
-.char{font-size:15px;word-break:break-word}
-.hide{color:var(--mut);font-style:italic}
+.charimg{width:100%;max-width:150px;aspect-ratio:1;border-radius:6px;background:var(--line);overflow:hidden;display:flex;align-items:center;justify-content:center;color:var(--mut);font-size:13px;font-style:italic;text-align:center;padding:6px}
+.charimg img{width:100%;height:100%;object-fit:contain;display:block}
 .badge{font-size:12px;color:var(--acc)}
 .tag{font-size:12px;color:var(--mut)}
-.card input{font-size:14px;padding:6px 8px;text-align:center}
 .btns{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
 #status{font-size:13px;color:var(--mut);margin-bottom:12px;min-height:20px}
 .err{color:#b3402f;font-size:14px;margin-top:10px;min-height:20px}
@@ -67,7 +66,7 @@ button.small{font-size:13px;padding:4px 10px}
   <section id="lobby" hidden>
     <div class="bar">
       <div class="codes" id="codes"></div>
-      <div class="row" style="margin:0" id="adminbar" hidden><button id="round" type="button">New round</button></div>
+      <div class="row" style="margin:0" id="adminbar" hidden><button id="invite" type="button">Copy invite link</button><button id="round" type="button">New round</button></div>
     </div>
     <div id="status"></div>
     <p id="empty" hidden>Waiting for friends to join.</p>
@@ -88,6 +87,17 @@ button.small{font-size:13px;padding:4px 10px}
   function okPic(u){return typeof u==='string'&&u.indexOf('data:image/jpeg;base64,')===0&&u.length<30000}
   function setPrev(){var p=$('#prev');p.textContent='';if(okPic(pic)){var i=document.createElement('img');i.src=pic;p.appendChild(i)}else p.textContent='?'}
   setPrev();
+  function okImg(u){return typeof u==='string'&&u.indexOf('data:image/jpeg;base64,')===0&&u.length<80000}
+  function shrink(f,max,q,cb){
+    var img=new Image();
+    img.onload=function(){
+      var r=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement('canvas');
+      c.width=Math.round(img.width*r);c.height=Math.round(img.height*r);
+      var x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);
+      cb(c.toDataURL('image/jpeg',q));
+    };
+    img.src=URL.createObjectURL(f);
+  }
   function rnd(n){var a='ABCDEFGHJKMNPQRSTUVWXYZ',s='';for(var i=0;i<n;i++)s+=a[Math.floor(Math.random()*a.length)];return s}
   function norm(s){return s.toUpperCase().replace(/[^A-Z0-9]/g,'')}
 
@@ -109,6 +119,12 @@ button.small{font-size:13px;padding:4px 10px}
   function fail(t){$('#err').textContent=t}
 
   /* ---------- entry ---------- */
+  var jn=new URLSearchParams(location.search).get('join');
+  if(jn)$('#code').value=norm(jn);
+  $('#invite').onclick=function(){
+    var b=$('#invite'),u=location.origin+location.pathname+'?join='+S.code;
+    (navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject()).then(function(){b.textContent='Copied'}).catch(function(){b.textContent=u}).then(function(){setTimeout(function(){b.textContent='Copy invite link'},2500)});
+  };
   $('#create').onclick=function(){
     if(!window.Peer)return fail('Could not load the connection library.');
     S={code:rnd(4),admin:rnd(6),round:0,players:{}};
@@ -180,8 +196,7 @@ button.small{font-size:13px;padding:4px 10px}
   $('#round').onclick=function(){
     S.round++;
     Object.keys(S.players).forEach(function(k){S.players[k].char='';S.players[k].got=false});
-    cards.forEach(function(c){c.inp&&(c.inp.value='')});
-    sync();
+        sync();
   };
 
   /* ---------- player ---------- */
@@ -209,21 +224,23 @@ button.small{font-size:13px;padding:4px 10px}
     var av=document.createElement('div');av.className='avatar';
     var nm=document.createElement('div');nm.className='name';
     var tg=document.createElement('div');tg.className='tag';
-    var ch=document.createElement('div');ch.className='char';
+    var ch=document.createElement('div');ch.className='charimg';
     var bd=document.createElement('div');bd.className='badge';bd.textContent='Got it';
     var btn=document.createElement('button');btn.className='primary';btn.type='button';btn.textContent='I got it';
     btn.onclick=function(){if(conn&&conn.open)conn.send({t:'got'})};
     var c={el:el,av:av,nm:nm,tg:tg,ch:ch,bd:bd,btn:btn,pic:null};
     el.append(av,nm,tg,ch,bd,btn);
     if(isAdmin){
-      var inp=document.createElement('input');inp.type='text';inp.maxLength=40;inp.placeholder='Assign character';
-      inp.onchange=function(){var q=S.players[p.id];if(!q)return;q.char=inp.value.trim();q.got=false;sync()};
+      var inp=document.createElement('input');inp.type='file';inp.accept='image/*';inp.hidden=true;
+      inp.onchange=function(){var f=inp.files[0];inp.value='';if(!f)return;shrink(f,220,.72,function(u){var q=S.players[p.id];if(!q)return;q.char=u;q.got=false;sync()})};
+      var up=document.createElement('button');up.className='small';up.type='button';up.textContent='Set character';up.onclick=function(){inp.click()};
+      var cl=document.createElement('button');cl.className='small';cl.type='button';cl.textContent='Clear';cl.onclick=function(){var q=S.players[p.id];if(q){q.char='';q.got=false;sync()}};
       var row=document.createElement('div');row.className='btns';
       var ok=document.createElement('button');ok.className='small';ok.type='button';ok.textContent='Correct';
       ok.onclick=function(){var q=S.players[p.id];if(q&&q.char){q.got=true;sync()}};
       var rm=document.createElement('button');rm.className='small';rm.type='button';rm.textContent='Remove';
       rm.onclick=function(){delete S.players[p.id];var cn=conns.get(p.id);if(cn)cn.close();conns.delete(p.id);sync()};
-      row.append(ok,rm);el.append(inp,row);c.inp=inp;
+      row.append(up,cl,ok,rm);el.append(inp,row);
     }
     return c;
   }
@@ -236,15 +253,17 @@ button.small{font-size:13px;padding:4px 10px}
       var mine=!isAdmin&&view&&p.id===view.me;
       c.nm.textContent=p.name||'?';
       c.tg.textContent=mine?'you':(p.online?'':'offline');c.tg.hidden=!c.tg.textContent;
-      var txt,dim=false;
-      if(mine&&!p.got){txt=p.has?'Hidden from you':'Waiting for host';dim=true}
-      else{txt=p.char||'Not assigned';dim=!p.char}
-      c.ch.textContent=txt;c.ch.className='char'+(dim?' hide':'');
+      var hid=mine&&!p.got,key=hid?'h'+(p.has?1:0):(p.char||'');
+      if(c.ck!==key){
+        c.ck=key;c.ch.textContent='';
+        if(hid)c.ch.textContent=p.has?'Hidden from you':'Waiting for host';
+        else if(okImg(p.char)){var im=document.createElement('img');im.src=p.char;c.ch.appendChild(im)}
+        else c.ch.textContent='Not assigned';
+      }
       c.el.classList.toggle('got',!!p.got);
       c.el.classList.toggle('off',!p.online&&!isAdmin?false:!p.online);
       c.bd.hidden=!p.got;
       c.btn.hidden=!(mine&&p.has&&!p.got);
-      if(c.inp&&document.activeElement!==c.inp&&c.inp.value!==(p.char||''))c.inp.value=p.char||'';
       if(p.pic!==c.pic){
         c.pic=p.pic;c.av.textContent='';
         if(okPic(p.pic)){var i=document.createElement('img');i.src=p.pic;c.av.appendChild(i)}
